@@ -2,12 +2,13 @@ import functools
 import l10n
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
 import myNotebook as nb
 from config import config
 from theme import theme
 import json
 import os
+from pathlib import Path
 import base64
 import urllib.parse
 from PlanetPOI import overlay  # overlay.py i PlanetPOI-mappen
@@ -46,10 +47,6 @@ GUIDANCE_CENTER_LABEL = None
 GUIDANCE_RIGHT_LABEL = None
 FIRST_POI_LABEL = None  # Reference to first POI label for dynamic updates
 GUIDANCE_DEFAULT_FG = None  # Store default foreground color for guidance center label
-
-# Initialize POI file path
-POI_FILE = os.path.join(os.path.dirname(__file__), "poi.json")
-poi_manager.set_poi_file(POI_FILE)
 
 # POI storage
 ALL_POIS = []
@@ -101,13 +98,30 @@ SORT_REVERSE = False  # False = ascending, True = descending
 
 # Wrapper functions for backward compatibility
 def load_pois():
-    """Wrapper for poi_manager.load_pois()"""
+    """Load POIs or warn without allowing the failed load to be saved."""
     global ALL_POIS
-    ALL_POIS = poi_manager.load_pois()
+    try:
+        ALL_POIS = poi_manager.load_pois()
+    except poi_manager.PoiStorageError as error:
+        print(f"PPOI: Error loading POIs: {error}")
+        RELEASE_FRAME.after_idle(lambda details=str(error): messagebox.showwarning(
+            plugin_tl("POI storage"),
+            plugin_tl("POIs could not be loaded. Saving is blocked. Use Restore POIs in PlanetPOI settings.") + f"\n\n{details}",
+            parent=RELEASE_FRAME,
+        ))
 
 def save_pois():
-    """Wrapper for poi_manager.save_pois()"""
-    poi_manager.save_pois(ALL_POIS)
+    """Report save errors and let callers roll back failed edits."""
+    try:
+        poi_manager.save_pois(ALL_POIS)
+        return True
+    except poi_manager.PoiStorageError as error:
+        report_poi_error("POIs could not be saved. Use Restore POIs if the file needs recovery.", error)
+        return False
+
+def report_poi_error(message, error, parent=None):
+    print(f"PPOI: {message} {error}")
+    messagebox.showerror(plugin_tl("POI storage"), plugin_tl(message) + f"\n\n{error}", parent=parent)
 
 def get_full_body_name(poi):
     """Wrapper for poi_manager.get_full_body_name()"""
@@ -123,7 +137,6 @@ def get_all_pois_flat(items):
 
 def export_pois_to_file(parent_frame):
     """Export POIs to a user-selected JSON file."""
-    from tkinter import filedialog
     try:
         file_path = filedialog.asksaveasfilename(
             parent=parent_frame,
@@ -133,15 +146,13 @@ def export_pois_to_file(parent_frame):
             initialfile="poi_export.json"
         )
         if file_path:
-            with open(file_path, "w", encoding="utf8") as f:
-                json.dump(ALL_POIS, f, indent=2)
+            poi_manager.export_pois(file_path, ALL_POIS)
             print(f"PPOI: POIs exported to {file_path}")
-    except Exception as ex:
-        print(f"PPOI: Error exporting POIs: {ex}")
+    except poi_manager.PoiStorageError as error:
+        report_poi_error("POIs could not be exported.", error, parent_frame)
 
 def import_pois_from_file(parent_frame):
     """Import POIs from a user-selected JSON file."""
-    from tkinter import filedialog, messagebox
     global ALL_POIS
     try:
         file_path = filedialog.askopenfilename(
@@ -151,36 +162,47 @@ def import_pois_from_file(parent_frame):
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
         )
         if file_path:
-            with open(file_path, "r", encoding="utf8") as f:
-                imported_pois = json.load(f)
-            
-            # Ask user if they want to replace or merge
-            if ALL_POIS:  # Only ask if there are existing POIs
-                result = messagebox.askyesnocancel(
+            imported_pois = poi_manager.read_poi_file(file_path)
+            if ALL_POIS:
+                replace = messagebox.askyesnocancel(
                     "Import POIs",
                     "Replace existing POIs?\n\nYes = Replace all existing POIs\nNo = Add to existing POIs\nCancel = Cancel import",
                     parent=parent_frame
                 )
-                if result is None:  # Cancel
+                if replace is None:
                     return
-                elif result:  # Yes - Replace
-                    ALL_POIS = imported_pois if isinstance(imported_pois, list) else []
-                else:  # No - Merge
-                    ALL_POIS.extend(imported_pois if isinstance(imported_pois, list) else [])
-            else:
-                # No existing POIs, just load the imported ones
-                ALL_POIS = imported_pois if isinstance(imported_pois, list) else []
-            
-            save_pois()
-            
-            # Rebuild UI to show imported POIs
-            for widget in parent_frame.winfo_children():
-                widget.destroy()
-            build_plugin_ui(parent_frame)
-            
+                if not replace:
+                    imported_pois = ALL_POIS + imported_pois
+            poi_manager.save_pois(imported_pois)
+            ALL_POIS = imported_pois
+            redraw_prefs(parent_frame)
+            redraw_plugin_app()
             print(f"PPOI: POIs imported from {file_path}")
-    except Exception as ex:
-        print(f"PPOI: Error importing POIs: {ex}")
+    except poi_manager.PoiStorageError as error:
+        report_poi_error("POIs could not be imported. Use Restore POIs if the file needs recovery.", error, parent_frame)
+
+def restore_pois_from_file(parent_frame):
+    """Explicitly recover POIs from a backup or exported file."""
+    global ALL_POIS
+    backups = poi_manager.backup_directory()
+    file_path = filedialog.askopenfilename(
+        parent=parent_frame,
+        title=plugin_tl("Restore POIs"),
+        initialdir=str(backups if backups.is_dir() else poi_manager.POI_FILE.parent),
+        filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+    )
+    if not file_path or not messagebox.askyesno(
+        plugin_tl("Restore POIs"), plugin_tl("Replace the current POIs with the selected file?"),
+        parent=parent_frame,
+    ):
+        return
+    try:
+        ALL_POIS = poi_manager.restore_pois(file_path)
+    except poi_manager.PoiStorageError as error:
+        report_poi_error("POIs could not be restored.", error, parent_frame)
+        return
+    redraw_prefs(parent_frame)
+    redraw_plugin_app()
 
 def plugin_start3(plugin_dir: str) -> str:
     import time
@@ -266,7 +288,8 @@ def plugin_start3(plugin_dir: str) -> str:
     AUTO_REMOVE_BACKUPS_VAR = tk.IntVar(value=auto_remove_backups_val)
     print(f"[PPOI TIMING] Config initialized: {time.time() - start_time:.3f}s")
    
-    load_pois()  # This now calls the wrapper which updates ALL_POIS
+    poi_manager.set_poi_file(poi_manager.user_poi_file(), Path(plugin_dir) / "poi.json")
+    load_pois()
     print(f"[PPOI TIMING] POIs loaded: {time.time() - start_time:.3f}s")
     
     overlay.set_overlay_settings(ROWS_VAR.get(), LEFT_VAR.get())
@@ -372,6 +395,8 @@ def _init_modules():
             'save_desc_obj': save_desc_obj,
             'export_pois_to_file': export_pois_to_file,
             'import_pois_from_file': import_pois_from_file,
+            'restore_pois_from_file': restore_pois_from_file,
+            'update_overlay_for_current_position': update_overlay_for_current_position,
             'scale_geometry': scale_geometry,
             'format_body_name': format_body_name
         }
@@ -552,33 +577,44 @@ def create_folder(parent_children, folder_name):
         "children": []
     }
     parent_children.append(new_folder)
-    save_pois()
-    return new_folder
+    if save_pois():
+        return new_folder
+    parent_children.pop()
+
+def find_item_parent(items, target_item):
+    for idx, item in enumerate(items):
+        if item is target_item:
+            return items, idx
+        if item.get("type") == "folder":
+            found = find_item_parent(item.get("children", []), target_item)
+            if found is not None:
+                return found
+    return None
 
 def delete_item(items, target_item):
-    """Delete item (POI or folder) from tree."""
-    def remove_from(children):
-        for idx, item in enumerate(children):
-            if item is target_item:
-                children.pop(idx)
-                return True
-            if item.get("type") == "folder":
-                if remove_from(item.get("children", [])):
-                    return True
+    """Delete an item only if the updated tree can be saved."""
+    found = find_item_parent(items, target_item)
+    if found is None:
         return False
-    if remove_from(items):
-        save_pois()
+    parent, index = found
+    parent.pop(index)
+    if save_pois():
         return True
+    parent.insert(index, target_item)
     return False
 
 def move_item(items, target_item, new_parent_children):
-    """Move item to new parent folder."""
-    # First remove from current location
-    if delete_item(items, target_item):
-        # Then add to new location
-        new_parent_children.append(target_item)
-        save_pois()
+    """Save the complete move once, without persisting an intermediate deletion."""
+    found = find_item_parent(items, target_item)
+    if found is None:
+        return False
+    parent, index = found
+    parent.pop(index)
+    new_parent_children.append(target_item)
+    if save_pois():
         return True
+    new_parent_children.pop()
+    parent.insert(index, target_item)
     return False
 
 def copy_poi_systemname(poi):
@@ -881,8 +917,12 @@ def show_poi_context_menu_main(event, poi, frame):
 
 def toggle_poi_active(poi, frame):
     """Toggle POI active status and update overlay info text."""
+    previous = poi.copy()
     poi["active"] = not poi.get("active", True)
-    save_pois()
+    if not save_pois():
+        poi.clear()
+        poi.update(previous)
+        return
     
     # Update OVERLAY_INFO_TEXT for GUI display (without sending to actual overlay)
     global OVERLAY_INFO_TEXT
@@ -933,10 +973,8 @@ def toggle_poi_active(poi, frame):
 
 def open_poi_folder():
     """Open the folder containing poi.json."""
-    import subprocess
-    folder = os.path.dirname(POI_FILE)
     try:
-        os.startfile(folder)
+        os.startfile(poi_manager.POI_FILE.parent)
     except Exception as ex:
         print(f"Error opening folder: {ex}")
 
@@ -1260,8 +1298,12 @@ def remove_poi_obj(poi, frame):
 
 def save_desc_obj(poi, desc_var, frame, savebtn):
     """Save description by POI object reference."""
+    previous = poi.copy()
     poi["description"] = desc_var.get()
-    save_pois()
+    if not save_pois():
+        poi.clear()
+        poi.update(previous)
+        return
     savebtn.config(state='disabled')
     try:
         frame.info_label.config(text=plugin_tl("Description updated!"))
@@ -1289,8 +1331,10 @@ def add_manual_poi(body_entry, lat_entry, lon_entry, desc_entry, frame):
         "notes": "",
         "active": True
     })
-    save_pois()
-    redraw_prefs(frame)
+    if save_pois():
+        redraw_prefs(frame)
+    else:
+        ALL_POIS.pop()
 
 def save_current_poi(frame):
     if last_lat is not None and last_lon is not None and last_body:
@@ -1306,8 +1350,10 @@ def save_current_poi(frame):
             "notes": "",
             "active": True
         })
-        save_pois()
-        redraw_prefs(frame)
+        if save_pois():
+            redraw_prefs(frame)
+        else:
+            ALL_POIS.pop()
     else:
         try:
             frame.info_label.config(text=plugin_tl("No valid planet/location to save!"))
@@ -1317,10 +1363,6 @@ def save_current_poi(frame):
 def prefs_changed(cmdr, is_beta):
     global ALT_VAR, ROWS_VAR, LEFT_VAR, SHOW_GUI_INFO_VAR, HEADING_GUIDANCE_VAR, GUIDANCE_THRESHOLD_VAR, GUIDANCE_DISTANCE_VAR, AUTO_UPDATE_VAR, AUTO_REMOVE_BACKUPS_VAR, heading_guidance, POI_REFS, RELEASE_FRAME
     
-    # Update active status for all POIs using POI_REFS (matches order of POI_VARS)
-    for i, var in enumerate(POI_VARS):
-        if i < len(POI_REFS):
-            POI_REFS[i]["active"] = var.get()
     config.set(ALT_KEY, 1 if ALT_VAR.get() else 0)
     config.set(ROWS_KEY, ROWS_VAR.get())
     config.set(LEFT_KEY, LEFT_VAR.get())
@@ -1337,7 +1379,6 @@ def prefs_changed(cmdr, is_beta):
     if heading_guidance:
         heading_guidance.on_course_threshold = GUIDANCE_THRESHOLD_VAR.get()
     
-    save_pois()
     redraw_plugin_app()
 
 def update_overlay_for_current_position():

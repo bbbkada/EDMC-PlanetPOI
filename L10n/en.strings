@@ -8,6 +8,14 @@
 "Guidance stop distance (meters)" = "Guidance stop distance (meters)";
 "Export POIs" = "Export POIs";
 "Import POIs" = "Import POIs";
+"Restore POIs" = "Restore POIs";
+"POI storage" = "POI storage";
+"POIs could not be loaded. Saving is blocked. Use Restore POIs in PlanetPOI settings." = "POIs could not be loaded. Saving is blocked. Use Restore POIs in PlanetPOI settings.";
+"POIs could not be saved. Use Restore POIs if the file needs recovery." = "POIs could not be saved. Use Restore POIs if the file needs recovery.";
+"POIs could not be exported." = "POIs could not be exported.";
+"POIs could not be imported. Use Restore POIs if the file needs recovery." = "POIs could not be imported. Use Restore POIs if the file needs recovery.";
+"Replace the current POIs with the selected file?" = "Replace the current POIs with the selected file?";
+"POIs could not be restored." = "POIs could not be restored.";
 
 /* Table headers */
 "Saved POIs" = "Saved POIs";

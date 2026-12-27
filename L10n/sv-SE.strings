@@ -8,6 +8,14 @@
 "Guidance stop distance (meters)" = "Guidning stoppdistånd (meter)";
 "Export POIs" = "Exportera POIs";
 "Import POIs" = "Importera POIs";
+"Restore POIs" = "Återställ POIs";
+"POI storage" = "POI-lagring";
+"POIs could not be loaded. Saving is blocked. Use Restore POIs in PlanetPOI settings." = "POI:erna kunde inte läsas. Sparning är blockerad. Använd Återställ POIs i PlanetPOI-inställningarna.";
+"POIs could not be saved. Use Restore POIs if the file needs recovery." = "POI:erna kunde inte sparas. Använd Återställ POIs om filen behöver återställas.";
+"POIs could not be exported." = "POI:erna kunde inte exporteras.";
+"POIs could not be imported. Use Restore POIs if the file needs recovery." = "POI:erna kunde inte importeras. Använd Återställ POIs om filen behöver återställas.";
+"Replace the current POIs with the selected file?" = "Ersätta nuvarande POI:er med den valda filen?";
+"POIs could not be restored." = "POI:erna kunde inte återställas.";
 
 /* Tabellrubriker */
 "Saved POIs" = "Sparade POIs";

@@ -8,7 +8,7 @@ Plugin for Elite Dangerous Market Connector (EDMC) that enables players to save 
 ### Core Components
 - **load.py** - Main plugin file implementing EDMC plugin lifecycle hooks (`plugin_start3`, `journal_entry`, `dashboard_entry`, `plugin_app`, `plugin_prefs`, `prefs_changed`). Manages POI storage, GUI, and coordinates calculation.
 - **overlay.py** - Wrapper for EDMCOverlay integration with graceful fallback. Displays real-time navigation overlays in-game showing bearing/distance to active POIs.
-- **poi.json** - Persistent POI storage with structure: `{"body": str, "lat": float, "lon": float, "description": str, "active": bool}`
+- **PlanetPOI/poi_manager.py** - Persistent POI storage outside the plugin directory; `poi.example.json` is only for optional import.
 
 ### Data Flow
 1. **Journal events** (FSDJump, StartUp) → Update `CURRENT_SYSTEM` → Refresh GUI to show system-wide POIs
@@ -81,9 +81,9 @@ calculate_bearing_and_distance(lat1, lon1, lat2, lon2, planet_radius_m, alt1=0, 
 ## File Handling
 
 ### POI Persistence
-- UTF-8 encoding required: `open(POI_FILE, "r", encoding="utf8")`
-- Pretty-printed JSON: `json.dump(ALL_POIS, f, indent=2)`
-- Always load/save entire list (no partial updates)
+- Use `poi_manager` to read, validate, and atomically save the entire UTF-8 JSON list.
+- Never write a replacement when startup could not read the data; use explicit restore in settings.
+- Keep personal data and its five rotating POI snapshots separate from plugin code backups.
 
 ### Plugin Location
 Plugin resides in EDMC plugins directory: `%LOCALAPPDATA%\EDMarketConnector\plugins\EDMC-PlanetPOI`
@@ -131,6 +131,6 @@ Full body name stored in poi.json combines system name + formatted body designat
 
 ## Development Notes
 - Swedish comments in code - ignore or translate if needed
-- No automated tests present - manual testing in EDMC + Elite Dangerous required
+- Run POI storage regression tests with `python -m unittest discover -s tests`; test GUI and overlay behavior manually in EDMC and Elite Dangerous.
 - Overlay Y-position hardcoded: `ROW_Y_START = 2`, `ROW_Y_STEP = 24` - adjust for different resolutions
 - Font sizes: Main GUI uses TkDefaultFont size 9, headers size 10 bold

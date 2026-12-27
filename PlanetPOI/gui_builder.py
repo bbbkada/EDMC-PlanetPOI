@@ -408,6 +408,9 @@ def build_plugin_ui(frame):
     nb.Label(frame, text=plugin_tl("Enable Heading Guidance")).grid(row=row, column=3, sticky="w", padx=(8, 8))
     heading_guidance_cb = nb.Checkbutton(frame, variable=HEADING_GUIDANCE_VAR, width=2)
     heading_guidance_cb.grid(row=row, column=4, sticky="w", padx=(0, 4))
+    nb.Button(frame, text=plugin_tl("Restore POIs"), command=lambda: cb['restore_pois_from_file'](frame)).grid(
+        row=row, column=5, sticky="w", padx=(0, 4)
+    )
     row += 1
     
     # Settings row 3
@@ -498,8 +501,15 @@ def build_plugin_ui(frame):
         
         # Add trace to save active state immediately when checkbox changes
         def on_active_change(*args, p=poi, v=active_var):
+            previous = p.get("active", True)
+            if v.get() == previous:
+                return
+            original = p.copy()
             p["active"] = v.get()
-            cb['save_pois']()
+            if not cb['save_pois']():
+                p.clear()
+                p.update(original)
+                v.set(previous)
         
         active_var.trace_add('write', lambda *args, p=poi, v=active_var: on_active_change(p=p, v=v))
         

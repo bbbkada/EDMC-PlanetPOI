@@ -4,70 +4,240 @@ Handles loading, saving, and manipulation of POI data structures
 """
 
 import json
+import logging
 import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
 
 
-# POI file path - will be initialized by calling code
-POI_FILE = os.path.join(os.path.dirname(__file__), "poi.json")
+BACKUP_LIMIT = 5
+BACKUP_NAME = re.compile(r"poi-[0-9]{20}\.json")
+_UNLOADED = object()
+_saved_content = _UNLOADED
+_legacy_file = None
 
 
-def set_poi_file(file_path):
-    """Set the POI file path"""
-    global POI_FILE
-    POI_FILE = file_path
+class PoiStorageError(Exception):
+    """POI data cannot safely be read or written."""
+
+
+def user_poi_file():
+    """Return the user data file, outside the replaceable plugin tree."""
+    if sys.platform == "win32":
+        root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+    else:
+        root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return root / "EDMarketConnector" / "PlanetPOI" / "poi.json"
+
+
+POI_FILE = user_poi_file()
+
+
+def set_poi_file(file_path, legacy_file=None):
+    global POI_FILE, _legacy_file, _saved_content
+    POI_FILE = Path(file_path)
+    _legacy_file = Path(legacy_file) if legacy_file is not None else None
+    _saved_content = _UNLOADED
+
+
+def backup_directory():
+    return POI_FILE.parent / "backups"
+
+
+def _backup_files():
+    try:
+        return sorted(
+            (path for path in backup_directory().iterdir() if BACKUP_NAME.fullmatch(path.name)),
+            reverse=True,
+        )
+    except FileNotFoundError:
+        return []
+
+
+def _read_optional(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _validate_items(items):
+    if not isinstance(items, list):
+        raise ValueError("Expected a list of POIs or folders")
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Expected a POI or folder object")
+        item_type = item.get("type", "poi")
+        if item_type == "folder":
+            _validate_items(item.get("children", []))
+        elif item_type != "poi" or any(
+            field in item and not isinstance(item[field], str) for field in ("system", "body")
+        ):
+            raise ValueError("Invalid POI object")
+
+
+def _encode(items, canonical=False):
+    _validate_items(items)
+    return json.dumps(
+        items, indent=None if canonical else 2, sort_keys=canonical,
+        ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+
+
+def _decode(content, path):
+    try:
+        items = json.loads(content.decode("utf-8-sig"))
+        _encode(items)
+        return items
+    except (ValueError, RecursionError) as error:
+        raise PoiStorageError(f"{path}: {error}") from error
+
+
+def _normalize(items):
+    # Preserve the on-disk legacy format until the next successful save.
+    for item in items:
+        if item.get("type") == "folder":
+            _normalize(item.setdefault("children", []))
+        else:
+            item.setdefault("type", "poi")
+            if "body" in item and "system" not in item:
+                item["system"], item["body"] = split_system_and_body(item["body"])
+    return items
+
+
+def read_poi_file(path):
+    """Read and validate a JSON file before it can replace or extend user data."""
+    path = Path(path)
+    try:
+        return _normalize(_decode(path.read_bytes(), path))
+    except OSError as error:
+        raise PoiStorageError(str(error)) from error
+
+
+def _write_atomic(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".poi-", delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def load_pois():
-    """Load POIs from JSON file and return them"""
-    if not os.path.exists(POI_FILE):
-        return []
+    """Load user POIs, copying the legacy file only when no user data exists."""
+    global _saved_content
+    prior_content = _saved_content
+    _saved_content = _UNLOADED
     try:
-        with open(POI_FILE, "r", encoding="utf8") as f:
-            data = json.load(f)
-            # Handle migration of old format to new format with separate system/body
-            if data and isinstance(data, list):
-                migrated = False
-                for item in data:
-                    # Check if POI needs migration (has old "body" field but not "system" field)
-                    if item.get("type") == "poi" and "body" in item and "system" not in item:
-                        # Old format: {"body": "HIP 36601 C 3 b"}
-                        # New format: {"system": "HIP 36601", "body": "C 3 b"}
-                        full_body = item.get("body", "")
-                        system_name, body_part = split_system_and_body(full_body)
-                        item["system"] = system_name
-                        item["body"] = body_part
-                        migrated = True
-                        print(f"Migrated POI: {full_body} -> system={system_name}, body={body_part}")
-                    # Also ensure old non-typed POIs get type field
-                    elif "type" not in item:
-                        item["type"] = "poi"
-                        if "body" in item and "system" not in item:
-                            full_body = item.get("body", "")
-                            system_name, body_part = split_system_and_body(full_body)
-                            item["system"] = system_name
-                            item["body"] = body_part
-                            migrated = True
-                
-                if migrated:
-                    print("Saving migrated POI format...")
-                    save_pois(data)  # Save migrated format
-                
-                return data
+        content = _read_optional(POI_FILE)
+        if content is not None:
+            items = _decode(content, POI_FILE)
+        elif isinstance(prior_content, bytes) or _backup_files():
+            raise PoiStorageError(f"Missing POI file: {POI_FILE}")
+        else:
+            content = _read_optional(_legacy_file) if _legacy_file is not None else None
+            items = [] if content is None else _decode(content, _legacy_file)
+            if content is not None:
+                _write_atomic(POI_FILE, content)
+    except OSError as error:
+        raise PoiStorageError(str(error)) from error
+    _saved_content = content
+    return _normalize(items)
+
+
+def _backup(content, items):
+    matching = []
+    key = _encode(items, canonical=True)
+    backups = _backup_files()
+    for path in backups:
+        try:
+            if _encode(_decode(path.read_bytes(), path), canonical=True) == key:
+                matching.append(path)
+        except PoiStorageError as error:
+            logging.getLogger(__name__).warning("Skipping invalid POI backup: %s", error)
+    # Refresh recency if this state occurred before, without keeping duplicates.
+    stamp = time.time_ns()
+    if backups:
+        stamp = max(stamp, int(backups[0].stem[4:]) + 1)
+    path = backup_directory() / f"poi-{stamp:020d}.json"
+    _write_atomic(path, content)
+    try:
+        for old in matching:
+            if old != path:
+                old.unlink()
+        for old in _backup_files()[BACKUP_LIMIT:]:
+            old.unlink()
+    except OSError as error:
+        logging.getLogger(__name__).warning("Could not prune POI backups: %s", error)
+
+
+def _save(items, restoring=False):
+    global _saved_content
+    try:
+        encoded = _encode(items)
+        current = _read_optional(POI_FILE)
+        if not restoring and (_saved_content is _UNLOADED or current != _saved_content):
+            raise PoiStorageError(
+                f"{POI_FILE} could not be loaded or has changed since it was loaded."
+            )
+        if current is not None:
+            try:
+                previous = _decode(current, POI_FILE)
+            except PoiStorageError:
+                if not restoring:
+                    raise
+                damaged = POI_FILE.with_name(f"poi-damaged-{time.time_ns()}.json")
+                _write_atomic(damaged, current)
             else:
-                return []
-    except Exception as ex:
-        print(f"Error loading POIs: {ex}")
-        return []
+                if _encode(previous, canonical=True) == _encode(items, canonical=True):
+                    _saved_content = current
+                    return
+                _backup(current, previous)
+        _write_atomic(POI_FILE, encoded)
+        _saved_content = encoded
+    except (OSError, ValueError, RecursionError) as error:
+        raise PoiStorageError(str(error)) from error
 
 
 def save_pois(all_pois):
-    """Save POIs to JSON file"""
+    """Save POIs without replacing an unreadable or externally modified file."""
+    _save(all_pois)
+
+
+def restore_pois(path):
+    """Explicitly replace user data with a validated file, preserving the old file."""
+    items = read_poi_file(path)
+    _save(items, restoring=True)
+    return items
+
+
+def export_pois(path, items):
+    """Export without bypassing protection for managed files."""
     try:
-        print("saving pois")
-        with open(POI_FILE, "w", encoding="utf8") as f:
-            json.dump(all_pois, f, indent=2, ensure_ascii=False)
-    except Exception as ex:
-        print(f"Error saving POIs: {ex}")
+        path = Path(path).resolve()
+        if (
+            path == POI_FILE.resolve()
+            or (_legacy_file is not None and path == _legacy_file.resolve())
+            or backup_directory().resolve() in path.parents
+            or (path.parent == POI_FILE.parent.resolve() and path.name.startswith("poi-damaged-"))
+        ):
+            raise PoiStorageError(f"Choose a different export location: {path}")
+        _write_atomic(path, _encode(items))
+    except (OSError, ValueError, RecursionError) as error:
+        raise PoiStorageError(str(error)) from error
 
 
 def split_system_and_body(full_body_name):

@@ -4,7 +4,7 @@ Plugin for [EDMC](https://github.com/EDCD/EDMarketConnector) that allows you to 
 
 Easily store important locations such as crystal shard sites or crashed Anaconda wrecks that lack in-game markers, and navigate to them with minimal effort.
 
-Prepopulated with some of the best locations for raw materials, and data. Copy systemname and go. When reaching the system, guidance take you to the spot you need.
+New installations start with an empty POI list. To add example locations for raw materials and data, use **Import POIs** in settings and select [poi.example.json](./poi.example.json).
 
 PlanetPOI is ment to be a fire-and-forget in the background, always ready to save POI's or help you navigate. It automatically activates when you enter a system containing saved POIs and begins guiding you as soon as you approach a planetary body with stored locations.
 
@@ -17,6 +17,16 @@ Ideal for explorers who want to save interesting sites, organize their discoveri
    - Windows: `%LOCALAPPDATA%\EDMarketConnector\plugins\`
 3. Restart EDMC
 4. **(Optional but recommended)** Install [EDMCOverlay](https://github.com/inorton/EDMCOverlay) for in-game overlay functionality
+
+## Updating and recovering POIs
+
+**Before a manual update from an older version, close EDMC and copy its `poi.json` somewhere safe before replacing the plugin folder or updating with Git.** On first start after an in-place upgrade, PlanetPOI copies the old file from the plugin folder if no user data file or backups exist. It leaves the old file untouched. If you already removed the old folder, use **Restore POIs** in PlanetPOI settings and select your saved copy.
+
+The active file is stored outside `plugins`; on Windows it is `%LOCALAPPDATA%\EDMarketConnector\PlanetPOI\poi.json`. On macOS the data root is `~/Library/Application Support`; on Linux it is `$XDG_DATA_HOME` (default `~/.local/share`), followed by `EDMarketConnector/PlanetPOI/poi.json`.
+
+PlanetPOI keeps up to five distinct previous versions in the `backups` subfolder. Saving unchanged data and updating the plugin do not create a new POI backup. The **Auto Remove Old Backups** update setting only affects plugin-folder backups without legacy POI data, not these POI snapshots.
+
+If the current file cannot be read, PlanetPOI blocks normal saves. Use **Restore POIs** to select a snapshot or a previously exported JSON file. Restore keeps a readable previous version in the backup rotation, or copies an invalid current file to `poi-damaged-*.json` before replacing it. If data was lost before this upgrade, check any old `EDMC-PlanetPOI.*.disabled` folders for a `poi.json`.
 
 ## Requirements
 

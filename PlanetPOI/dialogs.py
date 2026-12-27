@@ -254,6 +254,7 @@ def show_add_poi_dialog(parent_frame, prefill_system=None, edit_poi=None, parent
         notes = notes_text.get("1.0", tk.END).strip()
         
         if is_edit_mode:
+            previous = edit_poi.copy()
             edit_poi["system"] = system
             edit_poi["body"] = formatted_body
             edit_poi["lat"] = lat
@@ -273,7 +274,13 @@ def show_add_poi_dialog(parent_frame, prefill_system=None, edit_poi=None, parent
             }
             parent_children.append(new_poi)
         
-        cb['save_pois']()
+        if not cb['save_pois']():
+            if is_edit_mode:
+                edit_poi.clear()
+                edit_poi.update(previous)
+            else:
+                parent_children.pop()
+            return
         cb['redraw_plugin_app']()
         cb['update_overlay_for_current_position']()
         
@@ -318,9 +325,9 @@ def show_add_folder_dialog(frame, parent_children):
                 # Assume it's already a list
                 target_list = parent_children
             
-            cb['create_folder'](target_list, folder_name)
-            cb['redraw_plugin_app']()
-            popup.destroy()
+            if cb['create_folder'](target_list, folder_name):
+                cb['redraw_plugin_app']()
+                popup.destroy()
     
     entry.bind("<Return>", save_and_close)
     popup.bind("<Return>", save_and_close)
@@ -416,7 +423,6 @@ def show_move_dialog(frame, item, item_type, is_prefs=False):
             idx = selection[0]
             target_children = folder_map.get(idx, ALL_POIS)
             if cb['move_item'](ALL_POIS, item, target_children):
-                cb['save_pois']()
                 if is_prefs:
                     popup.grab_release()
                 popup.destroy()

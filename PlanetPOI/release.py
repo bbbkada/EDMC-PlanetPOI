@@ -447,7 +447,7 @@ class Release(Frame):
             )
             safe_log("debug", f"Creating backup: {backup_dir}")
             try:
-                shutil.copytree(Release.plugin_dir, backup_dir)
+                shutil.copytree(Release.plugin_dir, backup_dir, ignore=shutil.ignore_patterns("poi.json"))
                 safe_log("debug", "Backup created successfully")
             except Exception as e:
                 safe_log("warning", f"Backup failed (continuing anyway): {e}")
@@ -495,6 +495,10 @@ class Release(Frame):
                 # Match: EDMC-PlanetPOI.X.Y.Z.YYYYMMDD-HHMMSS.disabled (or older format)
                 if item.startswith("EDMC-PlanetPOI.") and item.endswith(".disabled"):
                     backup_path = os.path.join(plugins_dir, item)
+                    # Older plugin backups can contain the only surviving copy of a user's POIs.
+                    if os.path.lexists(os.path.join(backup_path, "poi.json")):
+                        safe_log("info", f"Keeping legacy backup with POI data: {backup_path}")
+                        continue
                     safe_log("info", f"Removing old backup: {backup_path}")
                     try:
                         shutil.rmtree(backup_path)
