@@ -20,11 +20,15 @@ Ideal for explorers who want to save interesting sites, organize their discoveri
 
 ## Updating and recovering POIs
 
+For a manual update, close EDMC and replace the existing plugin **under the same folder name**. Do not leave a second extracted copy next to it. If EDMC shows PlanetPOI twice, close it and move the extra copy out of `plugins` or rename it to end in `.disabled`. Keep any old `poi.json` before removing a copy.
+
+The built-in updater refuses to run when it finds two active PlanetPOI installations. It prepares and syntax-checks the release before swapping folders. If the swap fails, it tries to restore the original immediately. Even with **Auto Remove Old Backups** enabled, the most recent rollback folder is retained. If EDMC or the computer stops between the two folder renames, the original is still in an `EDMC-PlanetPOI.*.disabled` folder. With EDMC closed, check the log for the rollback path and rename that backup to the original folder name if the original name is free.
+
 **Before a manual update from an older version, close EDMC and copy its `poi.json` somewhere safe before replacing the plugin folder or updating with Git.** On first start after an in-place upgrade, PlanetPOI copies the old file from the plugin folder if no user data file or backups exist. It leaves the old file untouched. If you already removed the old folder, use **Restore POIs** in PlanetPOI settings and select your saved copy.
 
 The active file is stored outside `plugins`; on Windows it is `%LOCALAPPDATA%\EDMarketConnector\PlanetPOI\poi.json`. On macOS the data root is `~/Library/Application Support`; on Linux it is `$XDG_DATA_HOME` (default `~/.local/share`), followed by `EDMarketConnector/PlanetPOI/poi.json`.
 
-PlanetPOI keeps up to five distinct previous versions in the `backups` subfolder. Saving unchanged data and updating the plugin do not create a new POI backup. The **Auto Remove Old Backups** update setting only affects plugin-folder backups without legacy POI data, not these POI snapshots.
+PlanetPOI keeps up to five distinct previous versions in the `backups` subfolder. Saving unchanged data and updating the plugin do not create a new POI snapshot. **Auto Remove Old Backups** only affects plugin-folder backups, not these snapshots. An older plugin backup with a legacy `poi.json` is kept unless the retained rollback contains an identical copy.
 
 If the current file cannot be read, PlanetPOI blocks normal saves. Use **Restore POIs** to select a snapshot or a previously exported JSON file. Restore keeps a readable previous version in the backup rotation, or copies an invalid current file to `poi-damaged-*.json` before replacing it. If data was lost before this upgrade, check any old `EDMC-PlanetPOI.*.disabled` folders for a `poi.json`.
 

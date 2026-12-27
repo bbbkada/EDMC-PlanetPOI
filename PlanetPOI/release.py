@@ -1,13 +1,8 @@
 """
 Module for managing EDMC-PlanetPOI releases and auto-updates
 
-Key change vs previous version:
-- NEVER extract the GitHub ZIP into the EDMC plugins directory.
-- Instead extract to a temporary staging directory (OS temp),
-  then copy/overwrite files into the *current* plugin directory (Release.plugin_dir),
-  skipping poi.json to preserve user data.
-
-This prevents the updater from creating an extra plugin folder (duplicates).
+Prepare updates in a directory EDMC ignores, then replace the existing
+installation under the same name. Keep the previous installation disabled.
 Python: 3.7+
 """
 
@@ -24,6 +19,7 @@ except Exception:
 import datetime
 import json
 import os
+from pathlib import Path
 import shutil
 import tempfile
 import threading
@@ -161,7 +157,10 @@ def _copy_merge_tree(src_dir, dst_dir, skip_files=None, skip_dirs=None):
     else:
         skip_dirs = set(skip_dirs)
 
-    for root, dirs, files in os.walk(src_dir):
+    def raise_walk_error(error):
+        raise error
+
+    for root, dirs, files in os.walk(src_dir, onerror=raise_walk_error):
         # prune directories
         dirs[:] = [d for d in dirs if d not in skip_dirs]
 
@@ -172,7 +171,7 @@ def _copy_merge_tree(src_dir, dst_dir, skip_files=None, skip_dirs=None):
             os.makedirs(dst_root)
 
         for fn in files:
-            if fn in skip_files:
+            if fn.casefold() in skip_files:
                 continue
             src_path = os.path.join(root, fn)
             dst_path = os.path.join(dst_root, fn)
@@ -186,12 +185,79 @@ def _copy_merge_tree(src_dir, dst_dir, skip_files=None, skip_dirs=None):
             shutil.copy2(src_path, dst_path)
 
 
+def _find_duplicate_plugins(active):
+    return sorted(
+        entry.name for entry in active.parent.iterdir()
+        if entry != active and entry.is_dir()
+        and not entry.name.startswith((".", "_"))
+        and not entry.name.endswith(".disabled")
+        and (entry / "load.py").is_file()
+        and (entry / "PlanetPOI" / "release.py").is_file()
+    )
+
+
+def _check_for_duplicate_plugins(active):
+    duplicates = _find_duplicate_plugins(active)
+    if duplicates:
+        names = ", ".join(duplicates)
+        raise ValueError(
+            f"Multiple PlanetPOI installations found: {active.name}, {names}. "
+            "Close EDMC and move extra copies out of the plugins directory "
+            "or rename them to end in .disabled. Keep any legacy poi.json files."
+        )
+
+
+def _stage_update(archive_bytes, staging, active):
+    extracted = staging / "archive"
+    extracted.mkdir()
+    try:
+        with zipfile.ZipFile(BytesIO(archive_bytes)) as archive:
+            archive.extractall(extracted)
+    except (RuntimeError, NotImplementedError) as error:
+        raise ValueError(f"Could not extract the release ZIP: {error}") from error
+
+    roots = list(extracted.iterdir())
+    if len(roots) != 1 or not roots[0].is_dir():
+        raise ValueError("Expected one plugin folder in the release ZIP.")
+    source = roots[0]
+    entry = source / "load.py"
+    package = source / "PlanetPOI"
+    if not entry.is_file() or not (package / "release.py").is_file():
+        raise ValueError("The release ZIP is missing PlanetPOI plugin files.")
+    for file in [entry, *package.rglob("*.py")]:
+        compile(file.read_bytes(), str(file.relative_to(source)), "exec")
+
+    replacement = staging / "replacement"
+    shutil.copytree(active, replacement, ignore=shutil.ignore_patterns("__pycache__"))
+    _copy_merge_tree(source, replacement, skip_files={"poi.json"})
+    return replacement
+
+
+def _publish_update(replacement, active, backup):
+    if os.path.lexists(backup):
+        raise FileExistsError(f"Rollback destination already exists: {backup}")
+    os.rename(active, backup)
+    try:
+        os.rename(replacement, active)
+    except (OSError, KeyboardInterrupt) as install_error:
+        try:
+            os.rename(backup, active)
+        except OSError as restore_error:
+            raise OSError(
+                f"Could not activate update ({install_error}) or restore the original "
+                f"({restore_error}). The original remains at {backup}. Close EDMC "
+                f"and rename it back to {active.name} if that name is free."
+            ) from restore_error
+        raise OSError(f"Could not activate update; the original was restored: {install_error}") from install_error
+
+
 class Release(Frame):
     """Main release management class."""
 
     plugin_dir = None
     installed = False  # Class variable to prevent duplicate installs
     latest_release = {}  # Store latest release data across instances
+    install_error = ""
 
     def __init__(self, parent, release, gridrow):
         padx, pady = 10, 5
@@ -364,148 +430,109 @@ class Release(Frame):
         else:
             messagebox.showerror(
                 "Update Failed",
-                "Failed to install the update.\n\n"
-                "This may be caused by:\n"
-                "- EDMC is running with insufficient permissions\n"
-                "- Antivirus software blocking the update\n"
-                "- Files are locked by another process\n\n"
-                "Try running EDMC as administrator or check the EDMC log for details.",
+                f"Failed to install the update.\n\n{self.install_error}\n\n"
+                "Check the EDMC log for details.",
             )
 
     def installer(self, manual_update=False):
-        """
-        Download and install new version.
+        """Download and prepare the update before changing the active installation."""
+        self.install_error = ""
+        if Release.installed:
+            self.install_error = "An update is already installed. Restart EDMC."
+            safe_log("info", self.install_error)
+            return False
 
-        New behavior:
-        - Extract ZIP to OS temp (staging)
-        - Copy/overwrite files into current plugin directory (Release.plugin_dir)
-        - Never create extra plugin folders in the plugins directory
-        - Preserve poi.json
-        """
-        tag_name = self.latest.get("tag_name")
+        tag_name = (self.latest or Release.latest_release).get("tag_name")
         if not tag_name:
-            safe_log("error", "No tag_name in latest release")
+            self.install_error = "No version is available to install."
+            safe_log("error", self.install_error)
             return False
 
         if not Release.plugin_dir or not os.path.isdir(Release.plugin_dir):
-            safe_log("error", f"Invalid plugin_dir: {Release.plugin_dir}")
+            self.install_error = f"Invalid plugin directory: {Release.plugin_dir}"
+            safe_log("error", self.install_error)
             return False
 
-        plugins_parent_dir = os.path.dirname(os.path.normpath(Release.plugin_dir))
+        active = Path(Release.plugin_dir).absolute()
 
-        # Avoid concurrent install attempts from duplicate plugin instances
-        lock_path = _acquire_update_lock(plugins_parent_dir)
+        lock_path = _acquire_update_lock(active.parent)
         if lock_path is None:
-            safe_log("info", "Another PlanetPOI instance is updating; skipping.")
+            self.install_error = "Could not acquire the update lock. Another update may be running."
+            safe_log("warning", self.install_error)
             return False
 
         staging_root = None
         try:
+            _check_for_duplicate_plugins(active)
             safe_log("info", f"Installing {tag_name}")
-            safe_log("debug", f"Current plugin_dir: {Release.plugin_dir}")
-
-            # 1) Download ZIP
             download_url = (
                 f"https://github.com/bbbkada/EDMC-PlanetPOI/archive/refs/tags/{tag_name}.zip"
             )
-            safe_log("debug", f"Download URL: {download_url}")
 
             download = requests.get(download_url, stream=True, timeout=30)
             if download.status_code != requests.codes.ok:
-                safe_log("error", f"Download failed with status {download.status_code}")
-                safe_log("error", f"Response: {download.text[:500]}")
-                return False
+                raise ValueError(f"Download failed with HTTP status {download.status_code}.")
 
-            safe_log("debug", f"Downloaded {len(download.content)} bytes")
-
-            # 2) Extract to staging dir (TEMP), not plugins folder
-            staging_root = tempfile.mkdtemp(prefix="planetpoi-update-")
-            safe_log("debug", f"Staging dir: {staging_root}")
-
-            z = zipfile.ZipFile(BytesIO(download.content))
-
-            # Determine top-level folder inside zip (GitHub zips always have one)
-            namelist = z.namelist()
-            if not namelist:
-                safe_log("error", "ZIP is empty")
-                return False
-            top_level = namelist[0].split("/")[0]
-            safe_log("debug", f"ZIP top-level folder: {top_level}")
-
-            # Extract everything to staging (we'll skip poi.json at copy stage, not here)
-            z.extractall(staging_root)
-
-            extracted_dir = os.path.join(staging_root, top_level)
-            if not os.path.isdir(extracted_dir):
-                safe_log("error", f"Extracted directory not found: {extracted_dir}")
-                return False
-
-            # 3) Backup current plugin folder (optional but useful for rollback)
+            # The dot prefix hides staging from EDMC; the same filesystem allows folder renames.
+            staging_root = Path(tempfile.mkdtemp(prefix=".planetpoi-update-", dir=active.parent))
+            replacement = _stage_update(download.content, staging_root, active)
+            _check_for_duplicate_plugins(active)
             old_version = ClientVersion.version()
-            backup_dir = os.path.join(
-                plugins_parent_dir, f"EDMC-PlanetPOI.{old_version}.{datetime.datetime.now():%Y%m%d-%H%M%S}.disabled"
+            backup_dir = active.with_name(
+                f"EDMC-PlanetPOI.{old_version}.{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.disabled"
             )
-            safe_log("debug", f"Creating backup: {backup_dir}")
-            try:
-                shutil.copytree(Release.plugin_dir, backup_dir, ignore=shutil.ignore_patterns("poi.json"))
-                safe_log("debug", "Backup created successfully")
-            except Exception as e:
-                safe_log("warning", f"Backup failed (continuing anyway): {e}")
-                backup_dir = None
-
-            # 4) Copy/overwrite files into *current* plugin dir, preserving poi.json
-            safe_log("debug", "Copying new files into current plugin directory (poi.json preserved)")
-            _copy_merge_tree(
-                extracted_dir,
-                Release.plugin_dir,
-                skip_files={"poi.json"},
-                skip_dirs={"__pycache__", ".git"},
-            )
-
-            safe_log("info", f"Upgrade to {tag_name} complete - please restart EDMC")
+            auto_remove = config.get_str("planetpoi_auto_remove_backups") == "1"
+            safe_log("info", f"Replacing {active}; rollback location: {backup_dir}")
+            _publish_update(replacement, active, backup_dir)
             Release.installed = True
+            safe_log("info", f"Upgrade to {tag_name} complete - please restart EDMC")
 
-            # 5) Auto-remove old backups if enabled
-            auto_remove_str = config.get_str("planetpoi_auto_remove_backups")
-            if auto_remove_str == "1":
-                self.remove_old_backups()
-
+            if auto_remove:
+                self.remove_old_backups(keep=backup_dir)
             return True
 
-        except Exception as e:
-            safe_log("error", f"Failed to install update: {e}")
+        except (OSError, ValueError, SyntaxError, zipfile.BadZipFile) as error:
+            self.install_error = str(error)
+            safe_log("error", f"Failed to install update: {error}")
             return False
 
         finally:
-            # Cleanup staging
-            if staging_root and os.path.isdir(staging_root):
+            if staging_root is not None:
                 try:
                     shutil.rmtree(staging_root)
-                except Exception:
-                    pass
+                except OSError as error:
+                    safe_log("warning", f"Could not remove update staging: {error}")
             _release_update_lock(lock_path)
 
-    def remove_old_backups(self):
+    def remove_old_backups(self, keep=None):
         """Remove old .disabled backup directories created by this updater."""
         try:
-            plugins_dir = os.path.dirname(Release.plugin_dir)
+            active = Path(Release.plugin_dir).absolute()
+            plugins_dir = active.parent
+            kept_poi = keep / "poi.json" if keep is not None else None
             safe_log("debug", f"Looking for old backups in {plugins_dir}")
 
             for item in os.listdir(plugins_dir):
                 # Match: EDMC-PlanetPOI.X.Y.Z.YYYYMMDD-HHMMSS.disabled (or older format)
                 if item.startswith("EDMC-PlanetPOI.") and item.endswith(".disabled"):
-                    backup_path = os.path.join(plugins_dir, item)
-                    # Older plugin backups can contain the only surviving copy of a user's POIs.
-                    if os.path.lexists(os.path.join(backup_path, "poi.json")):
-                        safe_log("info", f"Keeping legacy backup with POI data: {backup_path}")
+                    backup_path = plugins_dir / item
+                    if backup_path == keep:
                         continue
-                    safe_log("info", f"Removing old backup: {backup_path}")
                     try:
+                        # Keep older POIs unless the retained rollback has an identical copy.
+                        old_poi = backup_path / "poi.json"
+                        if os.path.lexists(old_poi) and (
+                            kept_poi is None or not kept_poi.is_file()
+                            or kept_poi.read_bytes() != old_poi.read_bytes()
+                        ):
+                            safe_log("info", f"Keeping legacy backup with POI data: {backup_path}")
+                            continue
+                        safe_log("info", f"Removing old backup: {backup_path}")
                         shutil.rmtree(backup_path)
                         safe_log("info", f"Successfully removed {item}")
-                    except Exception as e:
+                    except OSError as e:
                         safe_log("error", f"Failed to remove backup {item}: {e}")
-        except Exception as e:
+        except OSError as e:
             safe_log("error", f"Failed to scan for old backups: {e}")
 
     @classmethod
