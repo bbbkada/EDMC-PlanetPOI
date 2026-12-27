@@ -46,7 +46,7 @@ def safe_log(level, message):
 
 class ClientVersion:
     """Version information for the plugin."""
-    ver = "1.8.1"  # Update this with each release
+    ver = "1.9.1"  # Update this with each release
     client_version = f"EDMC-PlanetPOI.{ver}"
 
     @classmethod
