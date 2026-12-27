@@ -1010,7 +1010,7 @@ def show_about_dialog():
             "About EDMC-PlanetPOI",
             "EDMC-PlanetPOI\n\n"
             "Save and navigate to Points of Interest on planetary surfaces.\n\n"
-            "Version: 1.0\n"
+            f"Version: {ClientVersion.version()}\n"
             "https://github.com/yourusername/EDMC-PlanetPOI"
         )
     except Exception as ex:
